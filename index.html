@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RL Treasure Hunter (Q-Learning Demo)</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f4f7f6; color: #333; display: flex; flex-direction: column; align-items: center; padding: 20px; margin: 0; }
+        h1 { margin-bottom: 5px; color: #2c3e50; }
+        .description { font-size: 0.9rem; color: #7f8c8d; text-align: center; max-width: 600px; margin-bottom: 20px; }
+        .controls { background: #fff; padding: 15px 25px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); margin-bottom: 20px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
+        button { padding: 10px 18px; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; transition: background 0.2s, transform 0.1s; }
+        button:active { transform: scale(0.98); }
+        button#trainBtn { background-color: #3498db; color: white; }
+        button#trainBtn:hover { background-color: #2980b9; }
+        button#resetBtn { background-color: #e74c3c; color: white; }
+        button#resetBtn:hover { background-color: #c0392b; }
+        button.active { opacity: 0.7; pointer-events: none; }
+        label { font-size: 0.9rem; font-weight: bold; color: #34495e; }
+        select { padding: 8px; border-radius: 5px; border: 1px solid #ddd; }
+        #stats { display: flex; gap: 20px; font-weight: bold; font-size: 1.1rem; color: #2c3e50; }
+        .grid-container { display: inline-block; background: #fff; padding: 10px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .grid { display: grid; grid-template-columns: repeat(5, 60px); grid-template-rows: repeat(5, 60px); gap: 4px; }
+        .cell { background: #ecf0f1; border-radius: 4px; display: flex; justify-content: center; align-items: center; font-size: 2rem; position: relative; border: 1px solid transparent; }
+        .cell.agent-trail { background-color: rgba(52, 152, 219, 0.1); } /* Trail effect */
+        .agent { background: #3498db; color: white; border-radius: 50%; box-shadow: 0 0 10px rgba(52, 152, 219, 0.7); animation: pulseAgent 1s infinite alternate; }
+        @keyframes pulseAgent { from { box-shadow: 0 0 5px rgba(52, 152, 219, 0.6); } to { box-shadow: 0 0 15px rgba(52, 152, 219, 0.9); transform: scale(1.03); } }
+        .legend { background: #fff; padding: 15px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); width: 100%; max-width: 600px; display: flex; justify-content: space-around; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
+        .legend-item { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; }
+        .legend-icon { width: 24px; height: 24px; border-radius: 4px; display: flex; justify-content: center; align-items: center; font-size: 1.1rem; }
+        .heatmap-visual { border: 2px solid; padding: 2px 6px; border-radius: 4px; font-weight: bold; font-size: 0.8rem; }
+    </style>
+</head>
+<body>
+
+    <h1>🤖 RL Treasure Hunter</h1>
+    <p class="description">Watch the agent (🤖) learn to find the Treasure (💰) while avoiding Fire (🔥) through trial and error using Q-Learning. Cells turn greener as the agent learns they are 'safe' and good.</p>
+
+    <div class="controls">
+        <label for="speedSelect">Speed:</label>
+        <select id="speedSelect">
+            <option value="500">Slow (0.5s)</option>
+            <option value="100" selected>Normal (0.1s)</option>
+            <option value="20">Fast (0.02s)</option>
+            <option value="1">Instant (No delay)</option>
+        </select>
+        <button id="trainBtn">Train (10 Episodes)</button>
+        <button id="resetBtn">Reset Brain</button>
+        <div id="stats">
+            <div>Episode: <span id="epCount">0</span></div>
+        </div>
+    </div>
+
+    <div class="grid-container">
+        <div class="grid" id="grid">
+            </div>
+    </div>
+
+    <div class="legend">
+        <div class="legend-item"><div class="legend-icon agent">🤖</div> Agent</div>
+        <div class="legend-item"><div class="legend-icon" style="background:#f1c40f;color:white;">💰</div> Treasure (+100)</div>
+        <div class="legend-item"><div class="legend-icon" style="background:#e74c3c;color:white;">🔥</div> Fire (-100)</div>
+        <div class="legend-item"><div class="legend-icon heatmap-visual" style="border-color:#27ae60; color:#27ae60; background:#eafaf1">LOW</div> → <div class="legend-icon heatmap-visual" style="border-color:#e67e22; color:#e67e22; background:#fdf2e9">HIGH</div> 'Goodness' (Q-Value)</div>
+    </div>
+
+    <script>
+        /**
+         * PURE JS Q-LEARNING TREASURE HUNTER DEMO
+         */
+
+        // 1. Grid & RL Configuration
+        const GRID_SIZE = 5;
+        const STATE_COUNT = GRID_SIZE * GRID_SIZE;
+        const ACTIONS = { UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3 };
+        const ACTION_COUNT = 4;
+
+        // Rewards
+        const REWARD_TREASURE = 100;
+        const REWARD_FIRE = -100;
+        const REWARD_STEP = -1; // Penalty for every step (encourages speed)
+
+        // Hyperparameters
+        const ALPHA = 0.1;   // Learning Rate: How quickly it forgets old info (0-1)
+        const GAMMA = 0.9;   // Discount Factor: Importance of future rewards (0-1)
+        const EPSILON = 0.2; // Exploration Rate: Chance of random move (0-1)
+
+        // 2. State & Brain Initialization
+        const states = {
+            START: 0, // Top-left (0,0)
+            TREASURE: 24, // Bottom-right (4,4)
+            FIRE: [6, 12, 18, 16, 8] // Various hazards
+        };
+
+        // Q-Table: The "Brain" - matrix[state][action], initially all zeros
+        // Row = State index (0-24), Column = Action index (0-3)
+        let qTable = Array.from({ length: STATE_COUNT }, () => Array(ACTION_COUNT).fill(0));
+
+        let currentAgentState = states.START;
+        let episodesCompleted = 0;
+        let isTraining = false;
+        let trainingTimeout;
+
+        // UI Elements
+        const gridEl = document.getElementById('grid');
+        const epCountEl = document.getElementById('epCount');
+        const trainBtn = document.getElementById('trainBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const speedSelect = document.getElementById('speedSelect');
+
+        // --- Core RL Functions ---
+
+        // Get the state index (0-24) from x, y coordinates
+        function getCoords(stateIdx) {
+            return { x: stateIdx % GRID_SIZE, y: Math.floor(stateIdx / GRID_SIZE) };
+        }
+
+        // Get the reward for entering a state
+        function getReward(stateIdx) {
+            if (stateIdx === states.TREASURE) return REWARD_TREASURE;
+            if (states.FIRE.includes(stateIdx)) return REWARD_FIRE;
+            return REWARD_STEP;
+        }
+
+        // Check if the state is terminal (ends the episode)
+        function isTerminal(stateIdx) {
+            return stateIdx === states.TREASURE || states.FIRE.includes(stateIdx);
+        }
+
+        // The RL Logic: choose action (Epsilon-Greedy) and update Q-Table
+        function qLearningStep() {
+            const state = currentAgentState;
+            let action;
+
+            // 1. CHOOSE ACTION (Epsilon-Greedy)
+            if (Math.random() < EPSILON) {
+                // EXPLORE: Choose a random action
+                action = Math.floor(Math.random() * ACTION_COUNT);
+            } else {
+                // EXPLOIT: Choose the best action from Q-Table
+                // Find the index of the maximum value in the Q-table row for this state
+                const row = qTable[state];
+                action = row.indexOf(Math.max(...row));
+            }
+
+            // 2. TAKE ACTION (Determine next state)
+            const coords = getCoords(state);
+            let nextX = coords.x;
+            let nextY = coords.y;
+
+            if (action === ACTIONS.UP) nextY--;
+            if (action === ACTIONS.DOWN) nextY++;
+            if (action === ACTIONS.LEFT) nextX--;
+            if (action === ACTIONS.RIGHT) nextX++;
+
+            // Handle grid boundaries (stay in current cell if hitting wall)
+            if (nextX < 0 || nextX >= GRID_SIZE || nextY < 0 || nextY >= GRID_SIZE) {
+                nextX = coords.x;
+                nextY = coords.y;
+            }
+
+            const nextState = nextY * GRID_SIZE + nextX;
+            const reward = getReward(nextState);
+
+            // 3. UPDATE Q-TABLE (The Bellman Equation simplified)
+            const oldQValue = qTable[state][action];
+            
+            // Get the maximum Q-value possible in the *next* state (the "greedy" part)
+            const maxFutureQ = isTerminal(nextState) ? 0 : Math.max(...qTable[nextState]);
+
+            // Update formula: NewQ = OldQ + Alpha * (Reward + Gamma * MaxFutureQ - OldQ)
+            qTable[state][action] = oldQValue + ALPHA * (reward + GAMMA * maxFutureQ - oldQValue);
+
+            // Advance state
+            currentAgentState = nextState;
+
+            return isTerminal(nextState);
+        }
+
+        // --- UI & Visualization Functions ---
+
+        // Initialize the HTML grid
+        function createGrid() {
+            gridEl.innerHTML = ''; // Clear
+            for (let i = 0; i < STATE_COUNT; i++) {
+                const cell = document.createElement('div');
+                cell.className = 'cell';
+                cell.id = `cell-${i}`;
+                if (i === states.TREASURE) cell.textContent = '💰';
+                if (states.FIRE.includes(i)) cell.textContent = '🔥';
+                gridEl.appendChild(cell);
+            }
+        }
+
+        // Render the agent and the heatmap of knowledge
+        function draw() {
+            createGrid(); // Redraw static elements
+
+            // Draw Heatmap (Q-Value visualization)
+            // Color cells based on the MAX Q-value (best action available)
+            for (let s = 0; s < STATE_COUNT; s++) {
+                if (isTerminal(s)) continue; // Don't heat map goals/fire
+                const cell = document.getElementById(`cell-${s}`);
+                const maxQ = Math.max(...qTable[s]);
+                
+                // Color scale (roughly green to orange)
+                if (maxQ > 0) {
+                    // Normalize positive Q values (map to green hue)
+                    const intensity = Math.min(1, maxQ / (REWARD_TREASURE / 2));
+                    cell.style.backgroundColor = `rgba(39, 174, 96, ${intensity * 0.7})`;
+                    cell.style.borderColor = `rgba(39, 174, 96, ${intensity})`;
+                } else if (maxQ < -2) {
+                    // Negative Q values mean "avoid"
+                    const intensity = Math.min(1, Math.abs(maxQ) / Math.abs(REWARD_STEP * 15));
+                    cell.style.backgroundColor = `rgba(230, 126, 34, ${intensity * 0.4})`;
+                    cell.style.borderColor = `rgba(230, 126, 34, ${intensity * 0.7})`;
+                }
+            }
+
+            // Draw Agent
+            const agentCell = document.getElementById(`cell-${currentAgentState}`);
+            agentCell.classList.add('agent');
+            agentCell.textContent = '🤖';
+            if (isTerminal(currentAgentState)) {
+                if (currentAgentState === states.TREASURE) agentCell.style.background = '#27ae60';
+                if (states.FIRE.includes(currentAgentState)) agentCell.style.background = '#c0392b';
+            }
+        }
+
+        // --- Training Loop Control ---
+
+        function runTrainingEpisode() {
+            if (!isTraining) return;
+
+            const speed = parseInt(speedSelect.value);
+            const isTerminalState = qLearningStep();
+            
+            if (speed !== 1) draw(); // Skip draw if instant for speed
+
+            if (isTerminalState) {
+                episodesCompleted++;
+                epCountEl.textContent = episodesCompleted;
+                currentAgentState = states.START; // Reset agent position
+
+                // Stop after 10 episodes or if manually stopped
+                if (episodesCompleted % 10 === 0) {
+                    stopTraining();
+                    return;
+                }
+            }
+
+            trainingTimeout = setTimeout(runTrainingEpisode, speed);
+        }
+
+        function startTraining() {
+            if (isTraining) return;
+            isTraining = true;
+            trainBtn.textContent = "Running...";
+            trainBtn.classList.add('active');
+            speedSelect.disabled = true;
+            resetBtn.disabled = true;
+            runTrainingEpisode();
+        }
+
+        function stopTraining() {
+            isTraining = false;
+            clearTimeout(trainingTimeout);
+            trainBtn.textContent = "Train (10 Episodes)";
+            trainBtn.classList.remove('active');
+            speedSelect.disabled = false;
+            resetBtn.disabled = false;
+            draw(); // Final redraw in case instant speed skipped it
+        }
+
+        // --- Interaction Setup ---
+
+        trainBtn.addEventListener('click', startTraining);
+        resetBtn.addEventListener('click', () => {
+            stopTraining();
+            // Wipe the brain
+            qTable = Array.from({ length: STATE_COUNT }, () => Array(ACTION_COUNT).fill(0));
+            episodesCompleted = 0;
+            epCountEl.textContent = 0;
+            currentAgentState = states.START;
+            draw();
+        });
+
+        // Initialize view
+        createGrid();
+        draw();
+
+    </script>
+</body>
+</html>
